@@ -53,17 +53,47 @@ public class RfmController : Controller
     {
         try
         {
-            bool anyScore = await _context.RfmScores.AnyAsync();
-            if (!anyScore)
+            var tenant = TenantContext.Resolve(User, _context, HttpContext);
+            var configs = await _rfmService.GetAllSystemConfigsAsync();
+
+            if (tenant.IsUnassignedTenantUser)
             {
-                await _rfmService.RecalculateAllAsync();
+                return Json(new
+                {
+                    success = true,
+                    isUnassignedStaff = true,
+                    counts = new { all = 0, vip = 0, loyal = 0, newCount = 0, atRisk = 0, noShowRisk = 0 },
+                    summary = new { totalCount = 0, vipCount = 0, loyalCount = 0, newCount = 0, atRiskCount = 0, noShowRiskCount = 0 },
+                    data = Array.Empty<object>(),
+                    configs = configs.Select(c => new
+                    {
+                        configKey = c.ConfigKey,
+                        configValue = c.ConfigValue,
+                        description = c.Description ?? "",
+                        updatedAt = c.UpdatedAt.ToString("dd/MM/yyyy HH:mm")
+                    })
+                });
             }
 
-            var allScores = await _context.RfmScores
+            long? scopedSpaId = tenant.IsAdminOrUnscoped ? null : tenant.SpaId;
+            bool anyMissingForSpa = await _context.Customers.AnyAsync(c =>
+                c.RfmScore == null && (!scopedSpaId.HasValue || c.SpaId == scopedSpaId.Value));
+            if (anyMissingForSpa)
+            {
+                await _rfmService.RecalculateAllAsync(scopedSpaId);
+            }
+
+            var scoresQuery = _context.RfmScores
                 .AsNoTracking()
                 .Include(r => r.Customer)
-                .Where(r => r.Customer != null)
-                .ToListAsync();
+                .Where(r => r.Customer != null);
+
+            if (scopedSpaId.HasValue)
+            {
+                scoresQuery = scoresQuery.Where(r => r.Customer!.SpaId == scopedSpaId.Value);
+            }
+
+            var allScores = await scoresQuery.ToListAsync();
 
             int totalCount = allScores.Count;
             int vipCount = allScores.Count(r => r.SegmentGroup == "VIP");
@@ -114,8 +144,6 @@ public class RfmController : Controller
                 })
                 .ToList();
 
-            var configs = await _rfmService.GetAllSystemConfigsAsync();
-
             return Json(new
             {
                 success = true,
@@ -159,11 +187,17 @@ public class RfmController : Controller
     /// Nút "Chạy tính lại RFM ngay" trên giao diện
     /// </summary>
     [HttpPost]
+    [Authorize(Roles = "Owner,Admin,owner,admin")]
     public async Task<IActionResult> RecalculateAll()
     {
         try
         {
-            int count = await _rfmService.RecalculateAllAsync();
+            var tenant = TenantContext.Resolve(User, _context, HttpContext);
+            if (tenant.IsUnassignedTenantUser)
+                return Json(new { success = false, message = "Bạn chưa thuộc quán Spa nào." });
+
+            long? scopedSpaId = tenant.IsAdminOrUnscoped ? null : tenant.SpaId;
+            int count = await _rfmService.RecalculateAllAsync(scopedSpaId);
             await _auditLogService.LogActionAsync(
                 "CUSTOMERS",
                 "UPDATE",
@@ -217,8 +251,11 @@ public class RfmController : Controller
                 return BadRequest(new { success = false, message = "Dữ liệu cấu hình không hợp lệ." });
             }
 
+            var tenant = TenantContext.Resolve(User, _context, HttpContext);
+            long? scopedSpaId = tenant.IsAdminOrUnscoped ? null : tenant.SpaId;
+
             await _rfmService.UpdateSystemConfigsAsync(dict);
-            int recalculated = await _rfmService.RecalculateAllAsync();
+            int recalculated = await _rfmService.RecalculateAllAsync(scopedSpaId);
 
             return Json(new
             {
@@ -239,11 +276,17 @@ public class RfmController : Controller
     /// </summary>
     [HttpPost("Rfm/SendWinBackPromo")]
     [HttpPost("Rfm/SendWinBackCampaign")]
+    [Authorize(Roles = "Owner,Admin,owner,admin")]
     public async Task<IActionResult> SendWinBackPromo()
     {
         try
         {
-            int sent = await _reminderOrchestrator.SendWinBackPromoToAtRiskCustomersAsync();
+            var tenant = TenantContext.Resolve(User, _context, HttpContext);
+            if (tenant.IsUnassignedTenantUser)
+                return Json(new { success = false, message = "Bạn chưa thuộc quán Spa nào." });
+
+            long? scopedSpaId = tenant.IsAdminOrUnscoped ? null : tenant.SpaId;
+            int sent = await _reminderOrchestrator.SendWinBackPromoToAtRiskCustomersAsync(HttpContext.RequestAborted, scopedSpaId);
             await _auditLogService.LogActionAsync(
                 "CUSTOMER_CARE",
                 "CREATE",
@@ -270,11 +313,17 @@ public class RfmController : Controller
     /// Quét và gửi nhắc lịch hẹn 24h / 2h ngay lập tức để phục vụ Demo
     /// </summary>
     [HttpPost]
+    [Authorize(Roles = "Owner,Admin,owner,admin")]
     public async Task<IActionResult> TriggerRemindersNow()
     {
         try
         {
-            int sent = await _reminderOrchestrator.ScanAndSendAppointmentRemindersAsync();
+            var tenant = TenantContext.Resolve(User, _context, HttpContext);
+            if (tenant.IsUnassignedTenantUser)
+                return Json(new { success = false, message = "Bạn chưa thuộc quán Spa nào." });
+
+            long? scopedSpaId = tenant.IsAdminOrUnscoped ? null : tenant.SpaId;
+            int sent = await _reminderOrchestrator.ScanAndSendAppointmentRemindersAsync(HttpContext.RequestAborted, scopedSpaId);
             return Json(new
             {
                 success = true,
@@ -296,17 +345,26 @@ public class RfmController : Controller
     /// Tạo nhanh 1 bản ghi gửi tin Zalo OA ZNS trên lịch hẹn gần nhất (hoặc khách hàng đầu tiên) để Demo luồng JSON Payload & Webhook 1-Click ngay lập tức
     /// </summary>
     [HttpPost]
+    [Authorize(Roles = "Owner,Admin,owner,admin")]
     public async Task<IActionResult> SendDemoZnsReminder()
     {
         try
         {
+            var tenant = TenantContext.Resolve(User, _context, HttpContext);
+            if (tenant.IsUnassignedTenantUser)
+                return BadRequest(new { success = false, message = "Bạn chưa thuộc quán Spa nào." });
+
+            long? scopedSpaId = tenant.IsAdminOrUnscoped ? null : tenant.SpaId;
+
             var targetAppt = await _context.Appointments
                 .Include(a => a.Customer)
                     .ThenInclude(c => c!.RfmScore)
                 .Include(a => a.Employee)
                 .Include(a => a.AppointmentServices)
                     .ThenInclude(aps => aps.Service)
-                .Where(a => a.Customer != null && (a.Status == "Pending" || a.Status == "Confirmed"))
+                .Where(a => a.Customer != null &&
+                            (!scopedSpaId.HasValue || a.SpaId == scopedSpaId.Value) &&
+                            (a.Status == "Pending" || a.Status == "Confirmed"))
                 .OrderByDescending(a => a.AppointmentDate)
                 .ThenByDescending(a => a.AppointmentId)
                 .FirstOrDefaultAsync();
@@ -319,7 +377,7 @@ public class RfmController : Controller
                     .Include(a => a.Employee)
                     .Include(a => a.AppointmentServices)
                         .ThenInclude(aps => aps.Service)
-                    .Where(a => a.Customer != null)
+                    .Where(a => a.Customer != null && (!scopedSpaId.HasValue || a.SpaId == scopedSpaId.Value))
                     .OrderByDescending(a => a.AppointmentId)
                     .FirstOrDefaultAsync();
             }
@@ -376,8 +434,33 @@ public class RfmController : Controller
     {
         try
         {
-            var allLogs = await _context.NotificationLogs
+            var tenant = TenantContext.Resolve(User, _context, HttpContext);
+            if (tenant.IsUnassignedTenantUser)
+            {
+                return Json(new
+                {
+                    success = true,
+                    isUnassignedStaff = true,
+                    stats = new { totalSent = 0, zaloCount = 0, smsCount = 0, emailCount = 0, reminder24h = 0, reminder2h = 0, winBackPromo = 0, confirmedByCustomer = 0 },
+                    data = Array.Empty<object>()
+                });
+            }
+
+            long? scopedSpaId = tenant.IsAdminOrUnscoped ? null : tenant.SpaId;
+
+            var baseQuery = _context.NotificationLogs
                 .AsNoTracking()
+                .Include(nl => nl.Customer)
+                .Include(nl => nl.Appointment)
+                .AsQueryable();
+
+            if (scopedSpaId.HasValue)
+            {
+                baseQuery = baseQuery.Where(nl => nl.Customer != null && nl.Customer.SpaId == scopedSpaId.Value);
+            }
+
+            var allLogs = await baseQuery
+                .Select(nl => new { nl.Channel, nl.MessageType, nl.Status })
                 .ToListAsync();
 
             var stats = new
@@ -392,11 +475,7 @@ public class RfmController : Controller
                 confirmedByCustomer = allLogs.Count(x => x.Status == "ConfirmedByCustomer")
             };
 
-            var query = _context.NotificationLogs
-                .AsNoTracking()
-                .Include(nl => nl.Customer)
-                .Include(nl => nl.Appointment)
-                .AsQueryable();
+            var query = baseQuery;
 
             if (!string.IsNullOrWhiteSpace(messageType) && messageType != "ALL")
             {

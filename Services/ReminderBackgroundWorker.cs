@@ -6,8 +6,8 @@ namespace CRM_V2.Services;
 
 public interface IReminderOrchestrator
 {
-    Task<int> ScanAndSendAppointmentRemindersAsync(CancellationToken cancellationToken = default);
-    Task<int> SendWinBackPromoToAtRiskCustomersAsync(CancellationToken cancellationToken = default);
+    Task<int> ScanAndSendAppointmentRemindersAsync(CancellationToken cancellationToken = default, long? spaId = null);
+    Task<int> SendWinBackPromoToAtRiskCustomersAsync(CancellationToken cancellationToken = default, long? spaId = null);
     Task<bool> DispatchWithChannelStrategyAsync(
         Customer customer,
         Appointment? appointment,
@@ -115,19 +115,19 @@ public class ReminderOrchestrator : IReminderOrchestrator
     /// - Nhóm New hoặc IsNoShowRisk == true: Nhắc 2 mốc (24h & 2h) kèm link xác nhận 1-Click.
     /// - Nhóm VIP và Loyal: Nhắc 1 mốc (24h) lịch sự kèm tên KTV phụ trách và link xác nhận 1-Click.
     /// </summary>
-    public async Task<int> ScanAndSendAppointmentRemindersAsync(CancellationToken cancellationToken = default)
+    public async Task<int> ScanAndSendAppointmentRemindersAsync(CancellationToken cancellationToken = default, long? spaId = null)
     {
         var now = DateTime.Now;
         var upcomingWindowDate = now.Date.AddDays(2);
 
-        // Đảm bảo toàn bộ khách hàng đã có RfmScore trước khi quét
-        bool anyMissingRfm = await _db.Customers.AnyAsync(c => c.RfmScore == null, cancellationToken);
+        // Đảm bảo toàn bộ khách hàng thuộc phạm vi Spa đã có RfmScore trước khi quét
+        bool anyMissingRfm = await _db.Customers.AnyAsync(c => c.RfmScore == null && (!spaId.HasValue || c.SpaId == spaId.Value), cancellationToken);
         if (anyMissingRfm)
         {
-            await _rfmService.RecalculateAllAsync();
+            await _rfmService.RecalculateAllAsync(spaId);
         }
 
-        var upcomingAppointments = await _db.Appointments
+        var apptsQuery = _db.Appointments
             .Include(a => a.Customer)
                 .ThenInclude(c => c!.RfmScore)
             .Include(a => a.Employee)
@@ -135,8 +135,14 @@ public class ReminderOrchestrator : IReminderOrchestrator
                 .ThenInclude(aps => aps.Service)
             .Where(a => a.AppointmentDate >= now.Date &&
                         a.AppointmentDate <= upcomingWindowDate &&
-                        (a.Status == "Pending" || a.Status == "Confirmed"))
-            .ToListAsync(cancellationToken);
+                        (a.Status == "Pending" || a.Status == "Confirmed"));
+
+        if (spaId.HasValue)
+        {
+            apptsQuery = apptsQuery.Where(a => a.SpaId == spaId.Value);
+        }
+
+        var upcomingAppointments = await apptsQuery.ToListAsync(cancellationToken);
 
         int sentCount = 0;
 
@@ -210,7 +216,7 @@ public class ReminderOrchestrator : IReminderOrchestrator
     /// <summary>
     /// Gửi chiến dịch Win-Back tự động cho khách thuộc nhóm AtRisk (chưa nhận tin WinBackPromo trong 30 ngày qua)
     /// </summary>
-    public async Task<int> SendWinBackPromoToAtRiskCustomersAsync(CancellationToken cancellationToken = default)
+    public async Task<int> SendWinBackPromoToAtRiskCustomersAsync(CancellationToken cancellationToken = default, long? spaId = null)
     {
         var thirtyDaysAgo = DateTime.Now.AddDays(-30);
 
@@ -220,12 +226,18 @@ public class ReminderOrchestrator : IReminderOrchestrator
             .Distinct()
             .ToListAsync(cancellationToken);
 
-        var atRiskCustomers = await _db.Customers
+        var atRiskQuery = _db.Customers
             .Include(c => c.RfmScore)
             .Where(c => c.RfmScore != null &&
                         c.RfmScore.SegmentGroup == "AtRisk" &&
-                        !recentlySentCustomerIds.Contains(c.CustomerId))
-            .ToListAsync(cancellationToken);
+                        !recentlySentCustomerIds.Contains(c.CustomerId));
+
+        if (spaId.HasValue)
+        {
+            atRiskQuery = atRiskQuery.Where(c => c.SpaId == spaId.Value);
+        }
+
+        var atRiskCustomers = await atRiskQuery.ToListAsync(cancellationToken);
 
         int sentCount = 0;
         foreach (var cust in atRiskCustomers)

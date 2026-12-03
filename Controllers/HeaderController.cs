@@ -86,9 +86,17 @@ public class HeaderController : Controller
             if (!tenant.IsAdminOrUnscoped && tenant.SpaId.HasValue)
             {
                 custQuery = custQuery.Where(c => c.SpaId == tenant.SpaId.Value);
-                apptQuery = apptQuery.Where(a => a.SpaId == tenant.SpaId.Value);
                 srvQuery = srvQuery.Where(s => s.SpaId == tenant.SpaId.Value);
                 staffQuery = staffQuery.Where(u => u.SpaId == tenant.SpaId.Value);
+            }
+
+            // Lịch hẹn luôn cô lập chặt theo Spa riêng của người dùng (kể cả Admin)
+            var (isApptUnscoped, ownApptSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
+            if (!isApptUnscoped)
+            {
+                apptQuery = ownApptSpaId.HasValue
+                    ? apptQuery.Where(a => a.SpaId == ownApptSpaId.Value)
+                    : apptQuery.Where(a => false);
             }
 
             var customers = await custQuery

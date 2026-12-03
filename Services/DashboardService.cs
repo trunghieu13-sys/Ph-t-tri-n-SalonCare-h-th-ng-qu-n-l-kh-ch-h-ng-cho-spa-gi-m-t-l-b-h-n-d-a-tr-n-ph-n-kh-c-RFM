@@ -208,6 +208,24 @@ public class DashboardService : IDashboardService
             _logger.LogError(ex, "Lỗi khi lấy dữ liệu tổng hợp Dashboard");
         }
 
+        // Cô lập lịch hẹn: Admin không có Spa riêng thì không hiển thị lịch hẹn của các Spa khác
+        if (string.Equals(tenant.Role, "Admin", StringComparison.OrdinalIgnoreCase))
+        {
+            var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(_httpContextAccessor?.HttpContext?.User, _context);
+            if (!isUnscoped && !ownSpaId.HasValue)
+            {
+                result.Kpis.TodayAppointments = 0;
+                result.TodayApptDetails.Clear();
+                result.CalendarAppointments.Clear();
+            }
+            else if (!isUnscoped && ownSpaId.HasValue)
+            {
+                var scopedToday = await GetAppointmentsByDateAsync(dateParam);
+                result.TodayApptDetails = scopedToday;
+                result.Kpis.TodayAppointments = scopedToday.Count;
+            }
+        }
+
         return result;
     }
 
@@ -215,15 +233,16 @@ public class DashboardService : IDashboardService
     {
         var list = new List<DashboardAppointmentItemDto>();
         var tenant = ResolveCurrentTenant();
+        var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(_httpContextAccessor?.HttpContext?.User, _context);
 
-        if (tenant.IsUnassignedTenantUser)
+        if (tenant.IsUnassignedTenantUser || (!isUnscoped && !ownSpaId.HasValue))
         {
             return list;
         }
 
-        if (!tenant.IsAdminOrUnscoped && tenant.SpaId.HasValue)
+        if (!isUnscoped && ownSpaId.HasValue)
         {
-            var spaId = tenant.SpaId.Value;
+            var spaId = ownSpaId.Value;
             var appts = await _context.Appointments
                 .AsNoTracking()
                 .Include(a => a.Customer)

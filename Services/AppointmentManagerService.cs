@@ -34,6 +34,12 @@ public class AppointmentManagerService : IAppointmentService
         return TenantContext.Resolve(httpContext?.User, _context, httpContext);
     }
 
+    private (bool IsUnscoped, long? OwnSpaId) ResolveOwnSpaScope()
+    {
+        var httpContext = _httpContextAccessor?.HttpContext;
+        return TenantContext.ResolveOwnSpaScope(httpContext?.User, _context);
+    }
+
     /// <summary>
     /// Công thức toán học kiểm tra 2 khoảng thời gian [startA, endA] và [startB, endB] bị trùng nhau:
     /// Start_A < End_B AND End_A > Start_B
@@ -148,7 +154,8 @@ public class AppointmentManagerService : IAppointmentService
         }
 
         var tenant = ResolveCurrentTenant();
-        if (tenant.IsUnassignedTenantUser)
+        var (isUnscoped, ownSpaId) = ResolveOwnSpaScope();
+        if (tenant.IsUnassignedTenantUser || (!isUnscoped && !ownSpaId.HasValue))
         {
             return new AvailableEmployeesResultDto
             {
@@ -161,7 +168,7 @@ public class AppointmentManagerService : IAppointmentService
                 AvailableCount = 0,
                 BusyCount = 0,
                 AllBusy = false,
-                Message = "Bạn chưa tham gia đội ngũ Spa nào."
+                Message = tenant.IsUnassignedTenantUser ? "Bạn chưa tham gia đội ngũ Spa nào." : "Tài khoản chưa thuộc quán Spa nào."
             };
         }
 
@@ -171,9 +178,9 @@ public class AppointmentManagerService : IAppointmentService
             .Include(u => u.Role)
             .Where(u => u.Status == "active");
 
-        if (!tenant.IsAdminOrUnscoped && tenant.SpaId.HasValue)
+        if (!isUnscoped && ownSpaId.HasValue)
         {
-            empQuery = empQuery.Where(u => u.SpaId == tenant.SpaId.Value);
+            empQuery = empQuery.Where(u => u.SpaId == ownSpaId.Value);
         }
 
         var employees = await empQuery
@@ -190,9 +197,9 @@ public class AppointmentManagerService : IAppointmentService
                 ActiveBlockingStatuses.Contains(a.Status) &&
                 (!excludeAppointmentId.HasValue || a.AppointmentId != excludeAppointmentId.Value));
 
-        if (!tenant.IsAdminOrUnscoped && tenant.SpaId.HasValue)
+        if (!isUnscoped && ownSpaId.HasValue)
         {
-            apptQuery = apptQuery.Where(a => a.SpaId == tenant.SpaId.Value);
+            apptQuery = apptQuery.Where(a => a.SpaId == ownSpaId.Value);
         }
 
         var dayAppointments = await apptQuery
@@ -368,9 +375,32 @@ public class AppointmentManagerService : IAppointmentService
             var targetDate = model.AppointmentDate.Date;
 
             var tenant = ResolveCurrentTenant();
+            var (isUnscoped, ownSpaId) = ResolveOwnSpaScope();
+            if (!isUnscoped && !ownSpaId.HasValue)
+            {
+                await transaction.RollbackAsync();
+                return new AppointmentOperationResult
+                {
+                    Success = false,
+                    Code = "UNASSIGNED_TENANT",
+                    Message = "Tài khoản chưa thuộc quán Spa nào nên không thể tạo lịch hẹn."
+                };
+            }
+
             var customerRecord = await _context.Customers.AsNoTracking().FirstOrDefaultAsync(c => c.CustomerId == model.CustomerId);
-            long? effectiveSpaId = tenant.SpaId ?? customerRecord?.SpaId;
-            if (!effectiveSpaId.HasValue && currentUserId.HasValue)
+            if (!isUnscoped && ownSpaId.HasValue && customerRecord != null && customerRecord.SpaId != ownSpaId.Value)
+            {
+                await transaction.RollbackAsync();
+                return new AppointmentOperationResult
+                {
+                    Success = false,
+                    Code = "FORBIDDEN",
+                    Message = "Khách hàng không thuộc quán Spa của bạn."
+                };
+            }
+
+            long? effectiveSpaId = !isUnscoped ? ownSpaId : (tenant.SpaId ?? customerRecord?.SpaId);
+            if (!effectiveSpaId.HasValue && isUnscoped && currentUserId.HasValue)
             {
                 effectiveSpaId = await _context.Users.AsNoTracking()
                     .Where(u => u.UserId == currentUserId.Value)
@@ -389,7 +419,7 @@ public class AppointmentManagerService : IAppointmentService
                     a.AppointmentDate == targetDate &&
                     ActiveBlockingStatuses.Contains(a.Status));
 
-            if (!tenant.IsAdminOrUnscoped && effectiveSpaId.HasValue)
+            if (!isUnscoped && effectiveSpaId.HasValue)
             {
                 activeEmpQuery = activeEmpQuery.Where(u => u.SpaId == effectiveSpaId.Value);
                 dayApptQuery = dayApptQuery.Where(a => a.SpaId == effectiveSpaId.Value);
@@ -605,6 +635,12 @@ public class AppointmentManagerService : IAppointmentService
             return (false, "Không tìm thấy lịch hẹn cần cập nhật.", null);
         }
 
+        var (isUnscoped, ownSpaId) = ResolveOwnSpaScope();
+        if (!isUnscoped && (!ownSpaId.HasValue || appointment.SpaId != ownSpaId.Value))
+        {
+            return (false, "Bạn không có quyền thao tác với lịch hẹn của Spa khác.", null);
+        }
+
         // Nếu chuyển sang trạng thái chiếm lịch (Pending, Confirmed, InService) và đã gán KTV, kiểm tra không cho trùng lịch
         if (ActiveBlockingStatuses.Contains(newStatus) && appointment.EmployeeId.HasValue)
         {
@@ -709,6 +745,18 @@ public class AppointmentManagerService : IAppointmentService
                 };
             }
 
+            var (isUnscoped, ownSpaId) = ResolveOwnSpaScope();
+            if (!isUnscoped && (!ownSpaId.HasValue || appointment.SpaId != ownSpaId.Value))
+            {
+                await transaction.RollbackAsync();
+                return new AppointmentOperationResult
+                {
+                    Success = false,
+                    Code = "FORBIDDEN",
+                    Message = "Bạn không có quyền đổi lịch hẹn của Spa khác."
+                };
+            }
+
             if (!TimeSpan.TryParse(model.StartTime, out var startTime))
                 startTime = appointment.StartTime;
 
@@ -727,19 +775,29 @@ public class AppointmentManagerService : IAppointmentService
             // Nếu lịch hẹn đang ở trạng thái hoạt động (Pending, Confirmed, InService), bắt buộc kiểm tra xung đột KTV
             if (ActiveBlockingStatuses.Contains(appointment.Status))
             {
-                var activeEmployees = await _context.Users
+                var empRescheduleQuery = _context.Users
                     .Include(u => u.Role)
-                    .Where(u => u.Status == "active")
-                    .OrderByDescending(u => u.RoleId)
-                    .ThenBy(u => u.FullName)
-                    .ToListAsync();
+                    .Where(u => u.Status == "active");
 
-                var dayAppointments = await _context.Appointments
+                var dayApptRescheduleQuery = _context.Appointments
                     .Include(a => a.Customer)
                     .Where(a =>
                         a.AppointmentDate == targetDate &&
                         a.AppointmentId != appointment.AppointmentId &&
-                        ActiveBlockingStatuses.Contains(a.Status))
+                        ActiveBlockingStatuses.Contains(a.Status));
+
+                if (appointment.SpaId.HasValue)
+                {
+                    empRescheduleQuery = empRescheduleQuery.Where(u => u.SpaId == appointment.SpaId.Value);
+                    dayApptRescheduleQuery = dayApptRescheduleQuery.Where(a => a.SpaId == appointment.SpaId.Value);
+                }
+
+                var activeEmployees = await empRescheduleQuery
+                    .OrderByDescending(u => u.RoleId)
+                    .ThenBy(u => u.FullName)
+                    .ToListAsync();
+
+                var dayAppointments = await dayApptRescheduleQuery
                     .OrderBy(a => a.StartTime)
                     .ToListAsync();
 

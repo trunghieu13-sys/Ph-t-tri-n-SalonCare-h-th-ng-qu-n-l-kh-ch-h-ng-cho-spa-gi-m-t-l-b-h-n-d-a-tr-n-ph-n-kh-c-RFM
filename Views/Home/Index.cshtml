@@ -387,19 +387,19 @@
                     <i class="fa-solid fa-file-export text-emerald-400"></i>
                     <span>Xuất dữ liệu (Excel/CSV)</span>
                 </button>
-                <button type="button" onclick="openBookingModal()" 
-                    class="bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 hover:opacity-90 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 shadow-lg shadow-purple-600/30 transition">
-                    <i class="fa-solid fa-plus"></i>
-                    <span>Tạo lịch hẹn mới</span>
-                </button>
             }
             else
             {
                 <span class="px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 text-slate-300 text-xs flex items-center gap-1.5">
                     <i class="fa-solid fa-eye text-purple-400"></i>
-                    <span>Chế độ Xem (Nhân viên)</span>
+                    <span>Tạo & Xác nhận lịch (Nhân viên)</span>
                 </span>
             }
+            <button type="button" onclick="openBookingModal()" 
+                class="bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 hover:opacity-90 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 shadow-lg shadow-purple-600/30 transition">
+                <i class="fa-solid fa-plus"></i>
+                <span>Tạo lịch hẹn mới</span>
+            </button>
         </div>
     </div>
 
@@ -604,14 +604,17 @@
                     <h3 class="text-sm font-bold text-white flex items-center gap-2">
                         <i class="fa-solid fa-robot text-purple-400"></i> Kịch bản Chăm sóc Tự động (Email / SMS / Zalo)
                     </h3>
-                    <div class="flex items-center gap-3">
-                        <button type="button" onclick="openGatewayConfigModal()" class="text-xs px-3 py-1.5 rounded-xl bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 border border-purple-500/30 flex items-center gap-1.5 font-semibold transition">
-                            <i class="fa-solid fa-gear"></i> Cấu hình Gmail, SMS & Zalo OA
-                        </button>
-                        <a asp-controller="Notification" asp-action="Index" class="text-xs text-purple-400 hover:text-purple-300 flex items-center gap-1.5 font-medium transition-colors">
-                            <i class="fa-solid fa-up-right-from-square"></i> Cổng gửi nâng cao
-                        </a>
-                    </div>
+                    @if (isAdminOrOwner)
+                    {
+                        <div class="flex items-center gap-3">
+                            <button type="button" onclick="openGatewayConfigModal()" class="text-xs px-3 py-1.5 rounded-xl bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 border border-purple-500/30 flex items-center gap-1.5 font-semibold transition">
+                                <i class="fa-solid fa-gear"></i> Cấu hình Gmail, SMS & Zalo OA
+                            </button>
+                            <a asp-controller="Notification" asp-action="Index" class="text-xs text-purple-400 hover:text-purple-300 flex items-center gap-1.5 font-medium transition-colors">
+                                <i class="fa-solid fa-up-right-from-square"></i> Cổng gửi nâng cao
+                            </a>
+                        </div>
+                    }
                 </div>
 
                 <div id="automationRulesContainer" class="space-y-3 text-xs">
@@ -691,9 +694,12 @@
                 <h3 class="text-sm font-bold text-white flex items-center gap-2">
                     <i class="fa-solid fa-paper-plane text-pink-400"></i> Gửi Tin Hàng Loạt (Campaign)
                 </h3>
-                <button type="button" onclick="openGatewayConfigModal()" class="text-[11px] text-cyan-400 hover:text-cyan-300 underline font-semibold">
-                    Cài đặt tài khoản gửi
-                </button>
+                @if (isAdminOrOwner)
+                {
+                    <button type="button" onclick="openGatewayConfigModal()" class="text-[11px] text-cyan-400 hover:text-cyan-300 underline font-semibold">
+                        Cài đặt tài khoản gửi
+                    </button>
+                }
             </div>
 
             <!-- Trạng thái kết nối cổng Gmail, SMS & Zalo OA -->
@@ -748,9 +754,18 @@
                     </div>
                     <textarea id="campaignMessage" rows="4" placeholder="Nhập nội dung khuyến mãi hoặc thông báo gửi tới khách hàng..." class="w-full glass-input rounded-xl p-2.5 text-white border border-white/10 focus:border-purple-500 outline-none" required></textarea>
                 </div>
-                <button type="submit" id="campaignSubmitBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-semibold shadow-lg shadow-purple-600/30 transition-all flex items-center justify-center gap-2">
-                    <span>Phát động chiến dịch</span>
-                </button>
+                @if (isAdminOrOwner)
+                {
+                    <button type="submit" id="campaignSubmitBtn" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-semibold shadow-lg shadow-purple-600/30 transition-all flex items-center justify-center gap-2">
+                        <span>Phát động chiến dịch</span>
+                    </button>
+                }
+                else
+                {
+                    <div class="p-2.5 rounded-xl bg-white/5 border border-white/10 text-center text-[11px] text-slate-400">
+                        <i class="fa-solid fa-lock mr-1 text-amber-400"></i> Chế độ chỉ xem (Nhân viên không có quyền phát động chiến dịch)
+                    </div>
+                }
             </form>
         </div>
     </div>
@@ -1978,18 +1993,21 @@
                 <p class="text-xs text-slate-400 mt-1">Tự động phân tích Recency (R), Frequency (F), Monetary (M) và tần suất Bỏ hẹn (No-Show) theo ngưỡng động trong SQL Server.</p>
             </div>
         </div>
-        <div class="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button type="button" onclick="openAddCustomerModal('import')" class="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 text-xs font-semibold transition flex items-center gap-1.5">
-                <i class="fa-solid fa-file-import"></i> Import dữ liệu cũ (.xlsx/.csv)
-            </button>
-            <button type="button" id="btnSendWinBackPromo" onclick="sendWinBackPromoNow()" class="px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-semibold transition flex items-center gap-1.5">
-                <i class="fa-solid fa-gift"></i> Gửi ưu đãi nhóm Nguy cơ
-            </button>
-            <button type="button" id="btnRecalculateRfm" onclick="recalculateRfmNow()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 hover:opacity-90 text-white text-xs font-bold shadow-lg shadow-purple-600/30 transition flex items-center gap-1.5">
-                <i id="recalcRfmIcon" class="fa-solid fa-rotate"></i>
-                <span id="recalcRfmText">Chạy tính lại RFM ngay</span>
-            </button>
-        </div>
+        @if (isAdminOrOwner)
+        {
+            <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button type="button" onclick="openAddCustomerModal('import')" class="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 text-xs font-semibold transition flex items-center gap-1.5">
+                    <i class="fa-solid fa-file-import"></i> Import dữ liệu cũ (.xlsx/.csv)
+                </button>
+                <button type="button" id="btnSendWinBackPromo" onclick="sendWinBackPromoNow()" class="px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-semibold transition flex items-center gap-1.5">
+                    <i class="fa-solid fa-gift"></i> Gửi ưu đãi nhóm Nguy cơ
+                </button>
+                <button type="button" id="btnRecalculateRfm" onclick="recalculateRfmNow()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 hover:opacity-90 text-white text-xs font-bold shadow-lg shadow-purple-600/30 transition flex items-center gap-1.5">
+                    <i id="recalcRfmIcon" class="fa-solid fa-rotate"></i>
+                    <span id="recalcRfmText">Chạy tính lại RFM ngay</span>
+                </button>
+            </div>
+        }
     </div>
 
     <!-- Sub-Tabs Switcher: Tab 1 (Tổng quan & Danh sách nhóm) | Tab 2 (Cấu hình ngưỡng động - Owner/Admin) -->
@@ -2179,20 +2197,23 @@
                 <p class="text-xs text-slate-400 mt-1">Ưu tiên gửi qua <strong class="text-blue-300">Zalo OA / ZNS</strong> (chuẩn hóa SĐT <code class="text-cyan-300">84xxxxxxxxx</code>, tự động Refresh Token khi lỗi <code class="text-amber-300">-216</code>, tự động Fallback sang <strong class="text-pink-300">SMS / Email</strong> nếu lỗi). Hỗ trợ nhận phản hồi qua <code class="text-emerald-300">POST /api/webhooks/zalo</code>.</p>
             </div>
         </div>
-        <div class="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button type="button" onclick="openGatewayConfigModal()" class="px-3.5 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/40 text-xs font-bold transition flex items-center gap-1.5">
-                <i class="fa-solid fa-gear"></i>
-                <span>Cấu hình Zalo OA / Gmail / SMS</span>
-            </button>
-            <button type="button" onclick="sendDemoZaloZnsNow()" class="px-3.5 py-2 rounded-xl bg-blue-600/25 hover:bg-blue-600 text-blue-200 hover:text-white border border-blue-500/40 text-xs font-bold transition flex items-center gap-1.5">
-                <i class="fa-solid fa-code"></i>
-                <span>Gửi thử mẫu Zalo ZNS ngay</span>
-            </button>
-            <button type="button" onclick="triggerRemindersNow()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold shadow-lg shadow-cyan-600/30 transition flex items-center gap-1.5">
-                <i class="fa-solid fa-paper-plane"></i>
-                <span>Quét & Chạy Worker nhắc lịch ngay</span>
-            </button>
-        </div>
+        @if (isAdminOrOwner)
+        {
+            <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button type="button" onclick="openGatewayConfigModal()" class="px-3.5 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/40 text-xs font-bold transition flex items-center gap-1.5">
+                    <i class="fa-solid fa-gear"></i>
+                    <span>Cấu hình Zalo OA / Gmail / SMS</span>
+                </button>
+                <button type="button" onclick="sendDemoZaloZnsNow()" class="px-3.5 py-2 rounded-xl bg-blue-600/25 hover:bg-blue-600 text-blue-200 hover:text-white border border-blue-500/40 text-xs font-bold transition flex items-center gap-1.5">
+                    <i class="fa-solid fa-code"></i>
+                    <span>Gửi thử mẫu Zalo ZNS ngay</span>
+                </button>
+                <button type="button" onclick="triggerRemindersNow()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold shadow-lg shadow-cyan-600/30 transition flex items-center gap-1.5">
+                    <i class="fa-solid fa-paper-plane"></i>
+                    <span>Quét & Chạy Worker nhắc lịch ngay</span>
+                </button>
+            </div>
+        }
     </div>
 
     <!-- 5 Summary Cards -->
@@ -3981,14 +4002,14 @@
                     ).join(' ');
 
                     let quickActionBtn = '';
-                    if (!IS_STAFF_ONLY) {
-                        if (a.status === 'Pending') {
-                            quickActionBtn = `
-                                <button type="button" onclick="quickUpdateApptStatus(${a.id}, 'Confirmed')" 
-                                    class="px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[10px] flex items-center gap-1 transition">
-                                    <i class="fa-solid fa-check"></i> Xác nhận
-                                </button>`;
-                        } else if (a.status === 'Confirmed') {
+                    if (a.status === 'Pending') {
+                        quickActionBtn = `
+                            <button type="button" onclick="quickUpdateApptStatus(${a.id}, 'Confirmed')" 
+                                class="px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[10px] flex items-center gap-1 transition">
+                                <i class="fa-solid fa-check"></i> Xác nhận
+                            </button>`;
+                    } else if (!IS_STAFF_ONLY) {
+                        if (a.status === 'Confirmed') {
                             quickActionBtn = `
                                 <button type="button" onclick="quickUpdateApptStatus(${a.id}, 'InService')" 
                                     class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-[10px] flex items-center gap-1 transition">
@@ -5682,7 +5703,7 @@
             return {
                 smtpServer: document.getElementById('cfgSmtpServer')?.value.trim() || 'smtp.gmail.com',
                 smtpPort: parseInt(document.getElementById('cfgSmtpPort')?.value || '587'),
-                senderName: document.getElementById('cfgSenderName')?.value.trim() || 'SalonCare Spa & Beauty',
+                senderName: document.getElementById('cfgSenderName')?.value.trim() || '',
                 senderEmail: document.getElementById('cfgEmailUsername')?.value.trim() || '',
                 username: document.getElementById('cfgEmailUsername')?.value.trim() || '',
                 password: document.getElementById('cfgEmailPassword')?.value.trim() || '',
@@ -5696,8 +5717,8 @@
                 zaloRefreshToken: document.getElementById('cfgZaloRefreshToken')?.value.trim() || '',
                 zaloAppId: document.getElementById('cfgZaloAppId')?.value.trim() || '',
                 zaloAppSecret: document.getElementById('cfgZaloAppSecret')?.value.trim() || '',
-                zaloReminderTemplateId: document.getElementById('cfgZaloReminderTemplateId')?.value.trim() || '318920',
-                zaloPromoTemplateId: document.getElementById('cfgZaloPromoTemplateId')?.value.trim() || '318925'
+                zaloReminderTemplateId: document.getElementById('cfgZaloReminderTemplateId')?.value.trim() || '',
+                zaloPromoTemplateId: document.getElementById('cfgZaloPromoTemplateId')?.value.trim() || ''
             };
         }
 
@@ -5716,7 +5737,7 @@
             const gw = currentGatewayConfig || {};
             document.getElementById('cfgSmtpServer').value = gw.smtpServer || 'smtp.gmail.com';
             document.getElementById('cfgSmtpPort').value = gw.smtpPort || 587;
-            document.getElementById('cfgSenderName').value = gw.senderName || 'SalonCare Spa & Beauty';
+            document.getElementById('cfgSenderName').value = gw.senderName || '';
             document.getElementById('cfgEmailUsername').value = gw.username || '';
             document.getElementById('cfgEmailPassword').value = '';
             document.getElementById('cfgEmailPassword').placeholder = gw.hasEmailPassword
@@ -5738,13 +5759,13 @@
             const refInput = document.getElementById('cfgZaloRefreshToken');
             if (refInput) refInput.value = gw.zaloRefreshToken || '';
             const appIdInput = document.getElementById('cfgZaloAppId');
-            if (appIdInput) appIdInput.value = gw.zaloAppId || '4289102938471029384';
+            if (appIdInput) appIdInput.value = gw.zaloAppId || '';
             const secretInput = document.getElementById('cfgZaloAppSecret');
             if (secretInput) secretInput.value = gw.zaloAppSecret || '';
             const remTplInput = document.getElementById('cfgZaloReminderTemplateId');
-            if (remTplInput) remTplInput.value = gw.zaloReminderTemplateId || '318920';
+            if (remTplInput) remTplInput.value = gw.zaloReminderTemplateId || '';
             const promoTplInput = document.getElementById('cfgZaloPromoTemplateId');
-            if (promoTplInput) promoTplInput.value = gw.zaloPromoTemplateId || '318925';
+            if (promoTplInput) promoTplInput.value = gw.zaloPromoTemplateId || '';
 
             const fb = document.getElementById('gatewayConfigFeedback');
             if (fb) fb.classList.add('hidden');
@@ -5871,7 +5892,7 @@
                             </div>
                             <p class="text-slate-400">${escapeHtml(rule.description || '')}</p>
                         </div>
-                        <input type="checkbox" ${checkedAttr} onchange="toggleAutomationRule(${rule.ruleId}, this)" class="w-4 h-4 accent-purple-600 cursor-pointer shrink-0">
+                        <input type="checkbox" ${checkedAttr} ${IS_STAFF_ONLY ? 'disabled title="Chỉ Chủ Spa / Admin mới được chỉnh sửa kịch bản"' : `onchange="toggleAutomationRule(${rule.ruleId}, this)"`} class="w-4 h-4 accent-purple-600 ${IS_STAFF_ONLY ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'} shrink-0">
                     </div>
                 `;
             }).join('');
@@ -6085,8 +6106,8 @@
             loadAppointmentMetadata();
             loadAppointmentsKanban();
             loadServicesToDropdown();
+            loadCustomerCareDashboard();
             if (IS_ADMIN_OR_OWNER) {
-                loadCustomerCareDashboard();
                 fetchStaffList();
                 loadReportsDashboard();
             }

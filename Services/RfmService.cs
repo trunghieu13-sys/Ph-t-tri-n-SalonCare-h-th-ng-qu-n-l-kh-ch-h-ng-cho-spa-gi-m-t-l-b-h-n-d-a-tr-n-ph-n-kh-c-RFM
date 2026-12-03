@@ -99,19 +99,27 @@ public class RfmService : IRfmService
         return score;
     }
 
-    public async Task<int> RecalculateAllAsync()
+    public async Task<int> RecalculateAllAsync(long? spaId = null)
     {
         var thresholds = await GetThresholdsAsync();
         var windowStartDate = DateTime.Today.AddDays(-thresholds.AnalysisWindowDays);
 
-        var customers = await _context.Customers
+        var customersQuery = _context.Customers
             .Include(c => c.RfmScore)
-            .ToListAsync();
+            .AsQueryable();
 
-        var allAppointments = await _context.Appointments
+        var apptsQuery = _context.Appointments
             .AsNoTracking()
-            .Where(a => a.AppointmentDate >= windowStartDate)
-            .ToListAsync();
+            .Where(a => a.AppointmentDate >= windowStartDate);
+
+        if (spaId.HasValue)
+        {
+            customersQuery = customersQuery.Where(c => c.SpaId == spaId.Value);
+            apptsQuery = apptsQuery.Where(a => a.SpaId == spaId.Value);
+        }
+
+        var customers = await customersQuery.ToListAsync();
+        var allAppointments = await apptsQuery.ToListAsync();
 
         var apptsByCust = allAppointments
             .GroupBy(a => a.CustomerId)

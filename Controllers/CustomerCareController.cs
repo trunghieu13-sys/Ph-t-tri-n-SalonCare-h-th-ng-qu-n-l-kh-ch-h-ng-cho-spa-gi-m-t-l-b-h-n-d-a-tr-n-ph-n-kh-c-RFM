@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CRM_V2.Controllers;
 
-[Authorize(Roles = "Admin,Owner")]
+[Authorize]
 public class CustomerCareController : Controller
 {
     private readonly ApplicationDbContext _context;
@@ -67,6 +67,109 @@ public class CustomerCareController : Controller
         return (emailReady, smsReady, email, sms);
     }
 
+    private sealed class TenantGatewayConfig
+    {
+        public bool IsEmailConfigured { get; set; }
+        public bool IsSmsConfigured { get; set; }
+        public EmailSettings Email { get; set; } = new();
+        public SmsSettings Sms { get; set; } = new();
+        public bool ZaloUseSandboxMode { get; set; } = true;
+        public bool IsZaloProductionConfigured { get; set; }
+        public string ZaloAppId { get; set; } = string.Empty;
+        public string ZaloAppSecret { get; set; } = string.Empty;
+        public string ZaloAccessToken { get; set; } = string.Empty;
+        public string ZaloRefreshToken { get; set; } = string.Empty;
+        public string ZaloReminderTemplateId { get; set; } = string.Empty;
+        public string ZaloPromoTemplateId { get; set; } = string.Empty;
+        public string PreferredChannel { get; set; } = "SmartFallback";
+    }
+
+    private async Task<TenantGatewayConfig> GetScopedGatewayConfigAsync(TenantResolution tenant)
+    {
+        // Đối với Chủ Spa mới tạo (SpaId > 1): cô lập hoàn toàn, KHÔNG kế thừa Gmail/SMS/Zalo mặc định của hệ thống
+        if (!tenant.IsAdminOrUnscoped && tenant.SpaId.HasValue && tenant.SpaId.Value > 1)
+        {
+            string prefix = $"Spa_{tenant.SpaId.Value}_";
+            var spaConfigs = await _context.SystemConfigs
+                .AsNoTracking()
+                .Where(c => c.ConfigKey.StartsWith(prefix))
+                .ToDictionaryAsync(c => c.ConfigKey.Substring(prefix.Length), c => c.ConfigValue ?? string.Empty);
+
+            string GetVal(string key, string fallback = "") =>
+                spaConfigs.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val) ? val : fallback;
+
+            var email = new EmailSettings
+            {
+                SmtpServer = GetVal("Email_SmtpServer", "smtp.gmail.com"),
+                SmtpPort = int.TryParse(GetVal("Email_SmtpPort", "587"), out var p) && p > 0 ? p : 587,
+                SenderName = GetVal("Email_SenderName", ""),
+                SenderEmail = GetVal("Email_SenderEmail", ""),
+                Username = GetVal("Email_Username", ""),
+                Password = GetVal("Email_Password", ""),
+                EnableSsl = true
+            };
+
+            var sms = new SmsSettings
+            {
+                AccountSid = GetVal("Sms_AccountSid", ""),
+                AuthToken = GetVal("Sms_AuthToken", ""),
+                FromPhoneNumber = GetVal("Sms_FromPhoneNumber", "")
+            };
+
+            bool emailReady = !string.IsNullOrWhiteSpace(email.Username) && !string.IsNullOrWhiteSpace(email.Password);
+            bool smsReady = !string.IsNullOrWhiteSpace(sms.AccountSid) && !string.IsNullOrWhiteSpace(sms.AuthToken);
+            bool zaloSandbox = !string.Equals(GetVal("Zalo_UseSandboxMode", "true"), "false", StringComparison.OrdinalIgnoreCase);
+            string zaloToken = GetVal("Zalo_AccessToken", "");
+
+            return new TenantGatewayConfig
+            {
+                IsEmailConfigured = emailReady,
+                IsSmsConfigured = smsReady,
+                Email = email,
+                Sms = sms,
+                ZaloUseSandboxMode = zaloSandbox,
+                IsZaloProductionConfigured = !zaloSandbox && !string.IsNullOrWhiteSpace(zaloToken),
+                ZaloAppId = GetVal("Zalo_AppId", ""),
+                ZaloAppSecret = GetVal("Zalo_AppSecret", ""),
+                ZaloAccessToken = zaloToken,
+                ZaloRefreshToken = GetVal("Zalo_RefreshToken", ""),
+                ZaloReminderTemplateId = GetVal("Zalo_ReminderTemplateId", ""),
+                ZaloPromoTemplateId = GetVal("Zalo_PromoTemplateId", ""),
+                PreferredChannel = GetVal("Notification_PreferredChannel", "SmartFallback")
+            };
+        }
+
+        // Spa #1 hoặc Admin: đọc cấu hình gốc từ appsettings.json & SystemConfigs chung
+        var (isEmailConfigured, isSmsConfigured, emailCfg, smsCfg) = GetGatewayState();
+        var zaloConfigs = await _context.SystemConfigs
+            .AsNoTracking()
+            .Where(c => c.ConfigKey.StartsWith("Zalo_") || c.ConfigKey == "Notification_PreferredChannel")
+            .ToDictionaryAsync(c => c.ConfigKey, c => c.ConfigValue ?? string.Empty);
+
+        string GetZaloCfg(string key, string fallback = "") =>
+            zaloConfigs.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val) ? val : fallback;
+
+        bool zaloUseSandboxMode = !string.Equals(GetZaloCfg("Zalo_UseSandboxMode", "true"), "false", StringComparison.OrdinalIgnoreCase);
+        string zaloAccessToken = GetZaloCfg("Zalo_AccessToken");
+
+        return new TenantGatewayConfig
+        {
+            IsEmailConfigured = isEmailConfigured,
+            IsSmsConfigured = isSmsConfigured,
+            Email = emailCfg,
+            Sms = smsCfg,
+            ZaloUseSandboxMode = zaloUseSandboxMode,
+            IsZaloProductionConfigured = !zaloUseSandboxMode && !string.IsNullOrWhiteSpace(zaloAccessToken),
+            ZaloAppId = GetZaloCfg("Zalo_AppId", "4289102938471029384"),
+            ZaloAppSecret = GetZaloCfg("Zalo_AppSecret"),
+            ZaloAccessToken = zaloAccessToken,
+            ZaloRefreshToken = GetZaloCfg("Zalo_RefreshToken"),
+            ZaloReminderTemplateId = GetZaloCfg("Zalo_ReminderTemplateId", "318920"),
+            ZaloPromoTemplateId = GetZaloCfg("Zalo_PromoTemplateId", "318925"),
+            PreferredChannel = GetZaloCfg("Notification_PreferredChannel", "SmartFallback")
+        };
+    }
+
     /// <summary>
     /// GET /CustomerCare/GetDashboardData
     /// Lấy danh sách kịch bản tự động (automation_rules), số lượng khách theo nhóm thực tế từ bảng customers,
@@ -92,11 +195,9 @@ public class CustomerCareController : Controller
         });
 
     [HttpGet]
-    [Authorize(Roles = "Admin,Owner")]
+    [Authorize]
     public async Task<IActionResult> GetDashboardData()
     {
-        if (IsCurrentUserStaffOnly())
-            return ForbiddenStaffResult();
         var tenant = TenantContext.Resolve(User, _context, HttpContext);
         if (tenant.IsUnassignedTenantUser)
         {
@@ -169,20 +270,7 @@ public class CustomerCareController : Controller
             })
             .ToListAsync();
 
-        var (isEmailConfigured, isSmsConfigured, emailCfg, smsCfg) = GetGatewayState();
-
-        // Đọc cấu hình Zalo OA / ZNS từ bảng dbo.system_configs trong SQL Server
-        var zaloConfigs = await _context.SystemConfigs
-            .AsNoTracking()
-            .Where(c => c.ConfigKey.StartsWith("Zalo_") || c.ConfigKey == "Notification_PreferredChannel")
-            .ToDictionaryAsync(c => c.ConfigKey, c => c.ConfigValue ?? string.Empty);
-
-        string GetZaloCfg(string key, string fallback = "") =>
-            zaloConfigs.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val) ? val : fallback;
-
-        bool zaloUseSandboxMode = !string.Equals(GetZaloCfg("Zalo_UseSandboxMode", "true"), "false", StringComparison.OrdinalIgnoreCase);
-        string zaloAccessToken = GetZaloCfg("Zalo_AccessToken");
-        bool isZaloProductionConfigured = !zaloUseSandboxMode && !string.IsNullOrWhiteSpace(zaloAccessToken);
+        var gw = await GetScopedGatewayConfigAsync(tenant);
 
         return Json(new
         {
@@ -198,29 +286,29 @@ public class CustomerCareController : Controller
             },
             gateway = new
             {
-                isEmailConfigured,
-                isSmsConfigured,
-                smtpServer = emailCfg.SmtpServer,
-                smtpPort = emailCfg.SmtpPort,
-                senderName = emailCfg.SenderName,
-                senderEmail = isEmailConfigured ? emailCfg.SenderEmail : "",
-                username = isEmailConfigured ? emailCfg.Username : "",
-                hasEmailPassword = isEmailConfigured,
-                accountSid = isSmsConfigured ? smsCfg.AccountSid : "",
-                fromPhoneNumber = isSmsConfigured ? smsCfg.FromPhoneNumber : "",
-                hasSmsAuthToken = isSmsConfigured,
+                isEmailConfigured = gw.IsEmailConfigured,
+                isSmsConfigured = gw.IsSmsConfigured,
+                smtpServer = gw.Email.SmtpServer,
+                smtpPort = gw.Email.SmtpPort,
+                senderName = gw.Email.SenderName,
+                senderEmail = gw.IsEmailConfigured ? gw.Email.SenderEmail : "",
+                username = gw.IsEmailConfigured ? gw.Email.Username : "",
+                hasEmailPassword = gw.IsEmailConfigured,
+                accountSid = gw.IsSmsConfigured ? gw.Sms.AccountSid : "",
+                fromPhoneNumber = gw.IsSmsConfigured ? gw.Sms.FromPhoneNumber : "",
+                hasSmsAuthToken = gw.IsSmsConfigured,
 
                 // Zalo OA / ZNS Configs
-                zaloUseSandboxMode,
-                isZaloProductionConfigured,
-                hasZaloAccessToken = !string.IsNullOrWhiteSpace(zaloAccessToken),
-                zaloAppId = GetZaloCfg("Zalo_AppId", "4289102938471029384"),
-                zaloAppSecret = GetZaloCfg("Zalo_AppSecret"),
-                zaloAccessToken,
-                zaloRefreshToken = GetZaloCfg("Zalo_RefreshToken"),
-                zaloReminderTemplateId = GetZaloCfg("Zalo_ReminderTemplateId", "318920"),
-                zaloPromoTemplateId = GetZaloCfg("Zalo_PromoTemplateId", "318925"),
-                preferredChannel = GetZaloCfg("Notification_PreferredChannel", "SmartFallback")
+                zaloUseSandboxMode = gw.ZaloUseSandboxMode,
+                isZaloProductionConfigured = gw.IsZaloProductionConfigured,
+                hasZaloAccessToken = !string.IsNullOrWhiteSpace(gw.ZaloAccessToken),
+                zaloAppId = gw.ZaloAppId,
+                zaloAppSecret = gw.ZaloAppSecret,
+                zaloAccessToken = gw.ZaloAccessToken,
+                zaloRefreshToken = gw.ZaloRefreshToken,
+                zaloReminderTemplateId = gw.ZaloReminderTemplateId,
+                zaloPromoTemplateId = gw.ZaloPromoTemplateId,
+                preferredChannel = gw.PreferredChannel
             },
             interactions = recentInteractions
         });
@@ -243,6 +331,72 @@ public class CustomerCareController : Controller
 
         try
         {
+            var tenant = TenantContext.Resolve(User, _context, HttpContext);
+            if (!tenant.IsAdminOrUnscoped && tenant.SpaId.HasValue && tenant.SpaId.Value > 1)
+            {
+                string prefix = $"Spa_{tenant.SpaId.Value}_";
+                var spaUpdates = new Dictionary<string, (string Value, string Desc)>
+                {
+                    [$"{prefix}Email_SmtpServer"] = (string.IsNullOrWhiteSpace(dto.SmtpServer) ? "smtp.gmail.com" : dto.SmtpServer.Trim(), "SMTP Server riêng của Spa"),
+                    [$"{prefix}Email_SmtpPort"] = ((dto.SmtpPort > 0 ? dto.SmtpPort : 587).ToString(), "SMTP Port riêng của Spa"),
+                    [$"{prefix}Email_SenderName"] = ((dto.SenderName ?? "").Trim(), "Tên thương hiệu hiển thị của Spa"),
+                    [$"{prefix}Email_Username"] = ((dto.Username ?? "").Trim(), "Gmail gửi đi của Spa"),
+                    [$"{prefix}Email_SenderEmail"] = (string.IsNullOrWhiteSpace(dto.SenderEmail) ? (dto.Username ?? "").Trim() : dto.SenderEmail.Trim(), "Sender Email của Spa"),
+                    [$"{prefix}Sms_AccountSid"] = ((dto.AccountSid ?? "").Trim(), "Twilio Account SID của Spa"),
+                    [$"{prefix}Sms_FromPhoneNumber"] = ((dto.FromPhoneNumber ?? "").Trim(), "Twilio Phone Number của Spa"),
+                    [$"{prefix}Zalo_UseSandboxMode"] = (string.IsNullOrWhiteSpace(dto.ZaloUseSandboxMode) ? "true" : dto.ZaloUseSandboxMode.Trim().ToLowerInvariant(), "Chế độ Zalo ZNS của Spa"),
+                    [$"{prefix}Zalo_AppId"] = ((dto.ZaloAppId ?? "").Trim(), "Zalo OA App ID của Spa"),
+                    [$"{prefix}Zalo_AppSecret"] = ((dto.ZaloAppSecret ?? "").Trim(), "Zalo OA App Secret của Spa"),
+                    [$"{prefix}Zalo_AccessToken"] = ((dto.ZaloAccessToken ?? "").Trim(), "Zalo OA Access Token của Spa"),
+                    [$"{prefix}Zalo_RefreshToken"] = ((dto.ZaloRefreshToken ?? "").Trim(), "Zalo OA Refresh Token của Spa"),
+                    [$"{prefix}Zalo_ReminderTemplateId"] = ((dto.ZaloReminderTemplateId ?? "").Trim(), "Template ID nhắc lịch của Spa"),
+                    [$"{prefix}Zalo_PromoTemplateId"] = ((dto.ZaloPromoTemplateId ?? "").Trim(), "Template ID voucher của Spa"),
+                    [$"{prefix}Notification_PreferredChannel"] = (string.IsNullOrWhiteSpace(dto.PreferredChannel) ? "SmartFallback" : dto.PreferredChannel.Trim(), "Chiến lược kênh gửi của Spa")
+                };
+
+                if (!string.IsNullOrWhiteSpace(dto.Password))
+                {
+                    spaUpdates[$"{prefix}Email_Password"] = (dto.Password.Replace(" ", "").Trim(), "App Password Gmail của Spa");
+                }
+                if (!string.IsNullOrWhiteSpace(dto.AuthToken))
+                {
+                    spaUpdates[$"{prefix}Sms_AuthToken"] = (dto.AuthToken.Trim(), "Twilio Auth Token của Spa");
+                }
+
+                foreach (var kv in spaUpdates)
+                {
+                    var existing = await _context.SystemConfigs.FirstOrDefaultAsync(c => c.ConfigKey == kv.Key);
+                    if (existing == null)
+                    {
+                        _context.SystemConfigs.Add(new SystemConfig
+                        {
+                            ConfigKey = kv.Key,
+                            ConfigValue = kv.Value.Value,
+                            Description = kv.Value.Desc,
+                            UpdatedAt = DateTime.UtcNow
+                        });
+                    }
+                    else
+                    {
+                        existing.ConfigValue = kv.Value.Value;
+                        existing.UpdatedAt = DateTime.UtcNow;
+                    }
+                }
+
+                await _context.SaveChangesAsync();
+                var gwScoped = await GetScopedGatewayConfigAsync(tenant);
+
+                return Json(new
+                {
+                    success = true,
+                    isEmailConfigured = gwScoped.IsEmailConfigured,
+                    isSmsConfigured = gwScoped.IsSmsConfigured,
+                    isZaloProductionConfigured = gwScoped.IsZaloProductionConfigured,
+                    zaloUseSandboxMode = gwScoped.ZaloUseSandboxMode,
+                    message = "Đã lưu cấu hình Gmail SMTP, SMS Gateway & Zalo OA / ZNS riêng cho quán của bạn!"
+                });
+            }
+
             string appSettingsPath = Path.Combine(_env.ContentRootPath, "appsettings.json");
             string jsonText = await System.IO.File.ReadAllTextAsync(appSettingsPath);
             var rootNode = JsonNode.Parse(jsonText) ?? new JsonObject();
@@ -506,9 +660,15 @@ public class CustomerCareController : Controller
         if (channel != "EMAIL" && channel != "SMS" && channel != "ZALO")
             channel = "SMS";
 
-        // Kiểm tra ngay xem cổng Email hoặc SMS đã được cấu hình tài khoản thật chưa
-        var (isEmailConfigured, isSmsConfigured, _, _) = GetGatewayState();
-        if (channel == "EMAIL" && !isEmailConfigured)
+        var tenant = TenantContext.Resolve(User, _context, HttpContext);
+        if (tenant.IsUnassignedTenantUser)
+        {
+            return BadRequest(new { success = false, message = "Bạn chưa tham gia đội ngũ Spa nào." });
+        }
+
+        // Kiểm tra ngay xem cổng Email hoặc SMS của quán đã được cấu hình tài khoản thật chưa
+        var gwScoped = await GetScopedGatewayConfigAsync(tenant);
+        if (channel == "EMAIL" && !gwScoped.IsEmailConfigured)
         {
             return Json(new
             {
@@ -519,7 +679,7 @@ public class CustomerCareController : Controller
             });
         }
 
-        if (channel == "SMS" && !isSmsConfigured)
+        if (channel == "SMS" && !gwScoped.IsSmsConfigured)
         {
             return Json(new
             {
@@ -532,12 +692,6 @@ public class CustomerCareController : Controller
 
         string targetGroup = (dto.TargetGroup ?? "ALL").Trim();
         var thirtyDaysAgo = DateTime.Now.Date.AddDays(-30);
-
-        var tenant = TenantContext.Resolve(User, _context, HttpContext);
-        if (tenant.IsUnassignedTenantUser)
-        {
-            return BadRequest(new { success = false, message = "Bạn chưa tham gia đội ngũ Spa nào." });
-        }
 
         // 1. Truy vấn danh sách khách hàng từ bảng customers theo target_group (cô lập theo spa_id)
         var query = _context.Customers.Where(c => c.CustomerStatus == "Hoat_dong");

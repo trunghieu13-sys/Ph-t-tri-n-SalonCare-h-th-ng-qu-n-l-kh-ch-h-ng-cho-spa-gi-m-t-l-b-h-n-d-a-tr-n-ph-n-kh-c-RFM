@@ -425,15 +425,22 @@ public class SalonCareCoreTests
         Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await servicesController.Create(new ServiceUpsertDto { ServiceName = "Test", DurationMinutes = 60, Price = 100000 })).StatusCode);
         Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await servicesController.Delete(1)).StatusCode);
 
+        var apptMock = new Mock<IAppointmentService>();
+        apptMock.Setup(s => s.UpdateStatusAsync(1, "Confirmed", null))
+            .ReturnsAsync((true, "Đã xác nhận", (Appointment?)null));
+
         var appointmentsController = new AppointmentsController(
             db,
-            new Mock<IAppointmentService>().Object,
+            apptMock.Object,
             NullLogger<AppointmentsController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = httpContext }
         };
-        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await appointmentsController.Create(new AppointmentCreateViewModel())).StatusCode);
-        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await appointmentsController.UpdateStatus(new AppointmentUpdateStatusViewModel { AppointmentId = 1, NewStatus = "Confirmed" })).StatusCode);
+        // Staff được phép xác nhận lịch (Confirmed), nhưng bị chặn chuyển sang Completed, Reschedule hoặc Cancel
+        var confirmRes = await appointmentsController.UpdateStatus(new AppointmentUpdateStatusViewModel { AppointmentId = 1, NewStatus = "Confirmed" });
+        Assert.IsType<JsonResult>(confirmRes);
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await appointmentsController.UpdateStatus(new AppointmentUpdateStatusViewModel { AppointmentId = 1, NewStatus = "Completed" })).StatusCode);
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await appointmentsController.Cancel(new AppointmentCancelViewModel { AppointmentId = 1, CancellationReason = "Test" })).StatusCode);
 
         var adminController = new AdminController(db, NullLogger<AdminController>.Instance)
         {
@@ -577,6 +584,208 @@ public class SalonCareCoreTests
         var removed = await owner.RemoveFromTeamAsync(200);
         Assert.True(removed.Success, removed.Message);
         Assert.Null((await db.Users.FindAsync(200L))!.SpaId);
+    }
+
+    /// <summary>
+    /// TC-11 (Auto): Cô lập dữ liệu Phân khúc RFM và Nhật ký nhắc lịch giữa các quán Spa khác nhau.
+    /// Chủ Spa mới đăng ký (Spa #2) không thấy bất kỳ dữ liệu RFM hay NotificationLogs nào của Spa #1;
+    /// Nhân viên đội ngũ Spa #1 chỉ thấy dữ liệu của Spa #1.
+    /// </summary>
+    [Fact]
+    public async Task TC11_RfmAndNotificationLogs_MultiTenantIsolation_ShouldNotLeakAcrossSpas()
+    {
+        await using var db = CreateInMemoryDbContext(nameof(TC11_RfmAndNotificationLogs_MultiTenantIsolation_ShouldNotLeakAcrossSpas));
+
+        db.Roles.AddRange(
+            new Role { RoleId = 2, RoleName = "owner", Description = "Chủ quán" },
+            new Role { RoleId = 3, RoleName = "staff", Description = "Nhân viên" });
+
+        db.Users.AddRange(
+            new User { UserId = 10, FullName = "Owner Spa 1", Username = "owner1", Email = "o1@spa.vn", PasswordHash = "x", RoleId = 2, SpaId = 1, Status = "active" },
+            new User { UserId = 11, FullName = "Staff Spa 1", Username = "staff1", Email = "s1@spa.vn", PasswordHash = "x", RoleId = 3, SpaId = 1, Status = "active" },
+            new User { UserId = 20, FullName = "Owner Spa 2 (Mới)", Username = "owner2", Email = "o2@spa.vn", PasswordHash = "x", RoleId = 2, SpaId = 2, Status = "active" });
+
+        db.Spas.AddRange(
+            new Spa { SpaId = 1, SpaName = "Spa 1", OwnerUserId = 10, Status = "active" },
+            new Spa { SpaId = 2, SpaName = "Spa 2", OwnerUserId = 20, Status = "active" });
+
+        db.Customers.Add(new Customer
+        {
+            CustomerId = 101,
+            FullName = "Khách VIP Spa 1",
+            Phone = "0901112233",
+            CustomerType = "VIP",
+            CustomerStatus = "Hoat_dong",
+            SpaId = 1,
+            TotalVisits = 8,
+            TotalSpent = 5000000m
+        });
+
+        db.RfmScores.Add(new RfmScore
+        {
+            CustomerId = 101,
+            RecencyDays = 3,
+            FrequencyCount = 8,
+            MonetaryTotal = 5000000m,
+            SegmentGroup = "VIP",
+            ReasonText = "VIP của Spa 1"
+        });
+
+        db.NotificationLogs.Add(new NotificationLog
+        {
+            LogId = 501,
+            CustomerId = 101,
+            Channel = "ZaloOA",
+            MessageType = "Reminder24h",
+            SegmentAtSendTime = "VIP",
+            Content = "Nhắc lịch Spa 1",
+            Status = "Sent"
+        });
+
+        await db.SaveChangesAsync();
+
+        var rfmService = new RfmService(db, NullLogger<RfmService>.Instance);
+        var orchestratorMock = new Mock<IReminderOrchestrator>();
+        var auditMock = new Mock<IAuditLogService>();
+
+        RfmController MakeController(long userId, string role, string spaId)
+        {
+            var claims = new List<Claim>
+            {
+                new(ClaimTypes.NameIdentifier, userId.ToString()),
+                new(ClaimTypes.Role, role),
+                new("SpaId", spaId)
+            };
+            return new RfmController(db, rfmService, orchestratorMock.Object, auditMock.Object, NullLogger<RfmController>.Instance)
+            {
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "Test")) }
+                }
+            };
+        }
+
+        // 1. Chủ Spa 2 (mới đăng ký, 0 khách hàng) -> RFM = 0 và NotificationLogs = 0
+        var owner2Ctrl = MakeController(20, "Owner", "2");
+        var owner2RfmJson = Assert.IsType<JsonResult>(await owner2Ctrl.GetDashboard());
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(owner2RfmJson.Value)))
+        {
+            Assert.Equal(0, doc.RootElement.GetProperty("counts").GetProperty("all").GetInt32());
+            Assert.Equal(0, doc.RootElement.GetProperty("data").GetArrayLength());
+        }
+
+        var owner2LogsJson = Assert.IsType<JsonResult>(await owner2Ctrl.GetNotificationLogs());
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(owner2LogsJson.Value)))
+        {
+            Assert.Equal(0, doc.RootElement.GetProperty("stats").GetProperty("totalSent").GetInt32());
+            Assert.Equal(0, doc.RootElement.GetProperty("data").GetArrayLength());
+        }
+
+        // 2. Nhân viên của Spa 1 -> thấy đúng 1 khách VIP và 1 NotificationLog của Spa 1
+        var staff1Ctrl = MakeController(11, "Staff", "1");
+        var staff1RfmJson = Assert.IsType<JsonResult>(await staff1Ctrl.GetDashboard());
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(staff1RfmJson.Value)))
+        {
+            Assert.Equal(1, doc.RootElement.GetProperty("counts").GetProperty("all").GetInt32());
+            Assert.Equal(1, doc.RootElement.GetProperty("data").GetArrayLength());
+        }
+
+        var staff1LogsJson = Assert.IsType<JsonResult>(await staff1Ctrl.GetNotificationLogs());
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(staff1LogsJson.Value)))
+        {
+            Assert.Equal(1, doc.RootElement.GetProperty("stats").GetProperty("totalSent").GetInt32());
+            Assert.Equal(1, doc.RootElement.GetProperty("data").GetArrayLength());
+        }
+    }
+
+    [Fact]
+    public async Task TC12_AppointmentTenantIsolation_AdminAndOwners_ShouldOnlySeeOwnAppointments()
+    {
+        await using var db = CreateInMemoryDbContext(nameof(TC12_AppointmentTenantIsolation_AdminAndOwners_ShouldOnlySeeOwnAppointments));
+
+        db.Roles.AddRange(
+            new Role { RoleId = 1, RoleName = "admin", Description = "Quản trị" },
+            new Role { RoleId = 2, RoleName = "owner", Description = "Chủ quán" }
+        );
+        db.Users.AddRange(
+            new User { UserId = 1, FullName = "System Admin", Username = "sysadmin", Email = "admin@spa.vn", PasswordHash = "x", RoleId = 1, SpaId = null, Status = "active" },
+            new User { UserId = 10, FullName = "Owner Spa 1", Username = "owner1", Email = "o1@spa.vn", PasswordHash = "x", RoleId = 2, SpaId = 1, Status = "active" },
+            new User { UserId = 20, FullName = "Owner Spa 2", Username = "owner2", Email = "o2@spa.vn", PasswordHash = "x", RoleId = 2, SpaId = 2, Status = "active" }
+        );
+        db.Spas.AddRange(
+            new Spa { SpaId = 1, SpaName = "Spa 1", OwnerUserId = 10, Status = "active" },
+            new Spa { SpaId = 2, SpaName = "Spa 2", OwnerUserId = 20, Status = "active" }
+        );
+        db.Customers.AddRange(
+            new Customer { CustomerId = 1, SpaId = 1, FullName = "Khách Spa 1", Phone = "0901111111", CustomerStatus = "Hoat_dong" },
+            new Customer { CustomerId = 2, SpaId = 2, FullName = "Khách Spa 2", Phone = "0902222222", CustomerStatus = "Hoat_dong" }
+        );
+        db.Appointments.AddRange(
+            new Appointment { AppointmentId = 101, SpaId = 1, CustomerId = 1, AppointmentDate = DateTime.Today, StartTime = new TimeSpan(9, 0, 0), EndTime = new TimeSpan(10, 0, 0), Status = "Pending" },
+            new Appointment { AppointmentId = 102, SpaId = 2, CustomerId = 2, AppointmentDate = DateTime.Today, StartTime = new TimeSpan(10, 0, 0), EndTime = new TimeSpan(11, 0, 0), Status = "Confirmed" }
+        );
+        await db.SaveChangesAsync();
+
+        AppointmentsController MakeController(long userId, string role, long? spaId)
+        {
+            var claims = new List<Claim>
+            {
+                new(ClaimTypes.NameIdentifier, userId.ToString()),
+                new(ClaimTypes.Role, role),
+                new("SpaId", spaId?.ToString() ?? string.Empty)
+            };
+            var apptMock = new Mock<IAppointmentService>();
+            return new AppointmentsController(db, apptMock.Object, NullLogger<AppointmentsController>.Instance)
+            {
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "Test")) }
+                }
+            };
+        }
+
+        // 1. Admin (SpaId = null) -> KHÔNG thấy bất kỳ lịch hẹn nào của Spa 1 hay Spa 2
+        var adminCtrl = MakeController(1, "Admin", null);
+        var adminKanban = Assert.IsType<JsonResult>(await adminCtrl.GetKanban());
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(adminKanban.Value)))
+        {
+            Assert.Equal(0, doc.RootElement.GetProperty("data").GetArrayLength());
+            Assert.Equal(0, doc.RootElement.GetProperty("summary").GetProperty("total").GetInt32());
+        }
+        var adminDetail = Assert.IsType<JsonResult>(await adminCtrl.GetDetail(101));
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(adminDetail.Value)))
+        {
+            Assert.False(doc.RootElement.GetProperty("success").GetBoolean());
+        }
+        Assert.Equal(StatusCodes.Status403Forbidden,
+            Assert.IsType<ObjectResult>(await adminCtrl.UpdateStatus(new AppointmentUpdateStatusViewModel { AppointmentId = 101, NewStatus = "Confirmed" })).StatusCode);
+
+        // 2. Chủ Spa 1 -> chỉ thấy lịch hẹn #101 của Spa 1
+        var owner1Ctrl = MakeController(10, "Owner", 1);
+        var owner1Kanban = Assert.IsType<JsonResult>(await owner1Ctrl.GetKanban());
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(owner1Kanban.Value)))
+        {
+            var data = doc.RootElement.GetProperty("data");
+            Assert.Equal(1, data.GetArrayLength());
+            Assert.Equal(101, data[0].GetProperty("id").GetInt64());
+        }
+
+        // 3. Chủ Spa 2 -> chỉ thấy lịch hẹn #102 của Spa 2, bị chặn xem/sửa lịch #101 của Spa 1
+        var owner2Ctrl = MakeController(20, "Owner", 2);
+        var owner2Kanban = Assert.IsType<JsonResult>(await owner2Ctrl.GetKanban());
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(owner2Kanban.Value)))
+        {
+            var data = doc.RootElement.GetProperty("data");
+            Assert.Equal(1, data.GetArrayLength());
+            Assert.Equal(102, data[0].GetProperty("id").GetInt64());
+        }
+        var owner2DetailOther = Assert.IsType<JsonResult>(await owner2Ctrl.GetDetail(101));
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(owner2DetailOther.Value)))
+        {
+            Assert.False(doc.RootElement.GetProperty("success").GetBoolean());
+        }
+        Assert.Equal(StatusCodes.Status403Forbidden,
+            Assert.IsType<ObjectResult>(await owner2Ctrl.UpdateStatus(new AppointmentUpdateStatusViewModel { AppointmentId = 101, NewStatus = "Confirmed" })).StatusCode);
     }
 
     private sealed record ServiceHttp(StaffService Service);

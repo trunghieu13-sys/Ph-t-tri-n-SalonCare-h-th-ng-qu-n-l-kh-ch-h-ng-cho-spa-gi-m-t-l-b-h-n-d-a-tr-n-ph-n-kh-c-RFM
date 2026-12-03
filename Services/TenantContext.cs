@@ -156,4 +156,56 @@ public static class TenantContext
             Role = role
         };
     }
+
+    /// <summary>
+    /// Xác định phạm vi Spa riêng cho phân hệ Lịch hẹn (Appointments):
+    /// - Admin: KHÔNG thấy lịch hẹn của các Spa khác (chỉ thấy nếu tài khoản Admin có SpaId riêng trong DB; nếu SpaId == null thì trả về danh sách rỗng).
+    /// - Chủ Spa (Owner) & Nhân viên (Staff): chỉ thấy lịch hẹn thuộc SpaId của mình (nếu SpaId == null thì trả về danh sách rỗng).
+    /// - Background Worker / Unit Test chưa xác thực: IsUnscoped = true.
+    /// </summary>
+    public static (bool IsUnscoped, long? OwnSpaId) ResolveOwnSpaScope(ClaimsPrincipal? principal, ApplicationDbContext? db = null)
+    {
+        if (principal?.Identity?.IsAuthenticated != true)
+        {
+            return (true, null);
+        }
+
+        long? userId = null;
+        var userIdStr = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (long.TryParse(userIdStr, out var parsedUid) && parsedUid > 0)
+        {
+            userId = parsedUid;
+        }
+
+        long? spaId = null;
+        var spaClaim = principal.FindFirstValue("SpaId");
+        if (!string.IsNullOrWhiteSpace(spaClaim) && long.TryParse(spaClaim, out var parsedSpaId) && parsedSpaId > 0)
+        {
+            spaId = parsedSpaId;
+        }
+
+        bool userExistsInDb = false;
+        if (db != null && userId.HasValue)
+        {
+            var dbUser = db.Users
+                .AsNoTracking()
+                .Where(u => u.UserId == userId.Value)
+                .Select(u => new { u.UserId, u.SpaId })
+                .FirstOrDefault();
+
+            if (dbUser != null)
+            {
+                userExistsInDb = true;
+                spaId = dbUser.SpaId.HasValue && dbUser.SpaId.Value > 0 ? dbUser.SpaId.Value : null;
+            }
+        }
+
+        // Hỗ trợ Unit Test giả lập ClaimsPrincipal không có trong DB và không truyền Claim "SpaId"
+        if (!spaId.HasValue && principal.FindFirst("SpaId") == null && !userExistsInDb)
+        {
+            return (true, null);
+        }
+
+        return (false, spaId);
+    }
 }

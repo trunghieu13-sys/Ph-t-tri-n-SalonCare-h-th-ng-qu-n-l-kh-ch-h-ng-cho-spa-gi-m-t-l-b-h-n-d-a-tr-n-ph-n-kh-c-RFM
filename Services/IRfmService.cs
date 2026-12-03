@@ -20,5 +20,5 @@ public interface IRfmService
     Task<List<SystemConfig>> GetAllSystemConfigsAsync();
     Task UpdateSystemConfigsAsync(Dictionary<string, string> updatedValues);
     Task<RfmScore?> RecalculateForCustomerAsync(long customerId);
-    Task<int> RecalculateAllAsync();
+    Task<int> RecalculateAllAsync(long? spaId = null);
 }

@@ -54,12 +54,13 @@ public class AppointmentsController : Controller
         try
         {
             var tenant = TenantContext.Resolve(User, _context, HttpContext);
-            if (tenant.IsUnassignedTenantUser)
+            var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
+            if (tenant.IsUnassignedTenantUser || (!isUnscoped && !ownSpaId.HasValue))
             {
                 return Json(new
                 {
                     success = true,
-                    isUnassignedStaff = true,
+                    isUnassignedStaff = tenant.IsUnassignedTenantUser,
                     customers = Array.Empty<object>(),
                     employees = Array.Empty<object>(),
                     services = Array.Empty<object>()
@@ -70,11 +71,11 @@ public class AppointmentsController : Controller
             var empQuery = _context.Users.AsNoTracking().Include(u => u.Role).Where(u => u.Status == "active");
             var srvQuery = _context.Services.AsNoTracking().Where(s => s.IsActive);
 
-            if (!tenant.IsAdminOrUnscoped && tenant.SpaId.HasValue)
+            if (!isUnscoped && ownSpaId.HasValue)
             {
-                custQuery = custQuery.Where(c => c.SpaId == tenant.SpaId.Value);
-                empQuery = empQuery.Where(u => u.SpaId == tenant.SpaId.Value);
-                srvQuery = srvQuery.Where(s => s.SpaId == tenant.SpaId.Value);
+                custQuery = custQuery.Where(c => c.SpaId == ownSpaId.Value);
+                empQuery = empQuery.Where(u => u.SpaId == ownSpaId.Value);
+                srvQuery = srvQuery.Where(s => s.SpaId == ownSpaId.Value);
             }
 
             var customers = await custQuery
@@ -186,12 +187,13 @@ public class AppointmentsController : Controller
         try
         {
             var tenant = TenantContext.Resolve(User, _context, HttpContext);
-            if (tenant.IsUnassignedTenantUser)
+            var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
+            if (tenant.IsUnassignedTenantUser || (!isUnscoped && !ownSpaId.HasValue))
             {
                 return Json(new
                 {
                     success = true,
-                    isUnassignedStaff = true,
+                    isUnassignedStaff = tenant.IsUnassignedTenantUser,
                     data = Array.Empty<object>(),
                     summary = new { total = 0, pending = 0, confirmed = 0, inService = 0, completed = 0, noShow = 0, cancelled = 0 }
                 });
@@ -209,9 +211,9 @@ public class AppointmentsController : Controller
                 .Where(a => !a.IsHiddenFromBoard)
                 .AsQueryable();
 
-            if (!tenant.IsAdminOrUnscoped && tenant.SpaId.HasValue)
+            if (!isUnscoped && ownSpaId.HasValue)
             {
-                query = query.Where(a => a.SpaId == tenant.SpaId.Value);
+                query = query.Where(a => a.SpaId == ownSpaId.Value);
             }
 
             // 1. Lọc theo khoảng ngày
@@ -340,9 +342,10 @@ public class AppointmentsController : Controller
         try
         {
             var tenant = TenantContext.Resolve(User, _context, HttpContext);
-            if (tenant.IsUnassignedTenantUser)
+            var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
+            if (tenant.IsUnassignedTenantUser || (!isUnscoped && !ownSpaId.HasValue))
             {
-                return Json(new { success = false, message = "Bạn chưa tham gia đội ngũ Spa nào." });
+                return Json(new { success = false, message = "Không tìm thấy lịch hẹn hoặc bạn chưa thuộc Spa nào." });
             }
 
             var a = await _context.Appointments
@@ -351,7 +354,7 @@ public class AppointmentsController : Controller
                 .Include(x => x.Employee)
                 .Include(x => x.AppointmentServices)
                     .ThenInclude(aps => aps.Service)
-                .FirstOrDefaultAsync(x => x.AppointmentId == id && (tenant.IsAdminOrUnscoped || x.SpaId == tenant.SpaId));
+                .FirstOrDefaultAsync(x => x.AppointmentId == id && (isUnscoped || x.SpaId == ownSpaId));
 
             if (a == null)
             {
@@ -460,14 +463,12 @@ public class AppointmentsController : Controller
     /// <summary>
     /// API Tạo Lịch hẹn mới (POST /Appointments/Create)
     /// Tự động tính end_time = start_time + SUM(service.duration_minutes) và kiểm tra chống trùng lịch KTV (Serializable Transaction)
+    /// Cho phép Admin, Owner và Staff tự tạo lịch hẹn mới.
     /// </summary>
     [HttpPost]
-    [Authorize(Roles = "Admin,Owner")]
+    [Authorize]
     public async Task<IActionResult> Create([FromBody] AppointmentCreateViewModel model)
     {
-        if (IsCurrentUserStaffOnly())
-            return ForbiddenStaffResult();
-
         if (!ModelState.IsValid || model.ServiceIds == null || model.ServiceIds.Count == 0)
         {
             return Json(new
@@ -481,13 +482,14 @@ public class AppointmentsController : Controller
         try
         {
             var tenant = TenantContext.Resolve(User, _context, HttpContext);
-            if (tenant.IsUnassignedTenantUser)
+            var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
+            if (tenant.IsUnassignedTenantUser || (!isUnscoped && !ownSpaId.HasValue))
             {
                 return Json(new
                 {
                     success = false,
                     code = "UNASSIGNED_STAFF",
-                    message = "Bạn chưa tham gia đội ngũ Spa nào nên không thể tạo lịch hẹn."
+                    message = "Tài khoản chưa thuộc quán Spa nào nên không thể tạo lịch hẹn."
                 });
             }
 
@@ -540,12 +542,13 @@ public class AppointmentsController : Controller
 
     /// <summary>
     /// API Cập nhật trạng thái / Chuyển cột Kanban (POST /Appointments/UpdateStatus)
+    /// Nhân viên (Staff) chỉ được phép Xác nhận lịch (Confirmed), không được chuyển các trạng thái khác hoặc xóa/hủy.
     /// </summary>
     [HttpPost]
-    [Authorize(Roles = "Admin,Owner")]
+    [Authorize]
     public async Task<IActionResult> UpdateStatus([FromBody] AppointmentUpdateStatusViewModel model)
     {
-        if (IsCurrentUserStaffOnly())
+        if (IsCurrentUserStaffOnly() && !string.Equals(model?.NewStatus, "Confirmed", StringComparison.OrdinalIgnoreCase))
             return ForbiddenStaffResult();
 
         if (!ModelState.IsValid)
@@ -555,6 +558,25 @@ public class AppointmentsController : Controller
 
         try
         {
+            var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
+            if (!isUnscoped)
+            {
+                var apptSpa = await _context.Appointments
+                    .AsNoTracking()
+                    .Where(a => a.AppointmentId == model.AppointmentId)
+                    .Select(a => new { a.SpaId })
+                    .FirstOrDefaultAsync();
+
+                if (apptSpa != null && (!ownSpaId.HasValue || apptSpa.SpaId != ownSpaId.Value))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        success = false,
+                        message = "Bạn không có quyền thao tác với lịch hẹn của Spa khác."
+                    });
+                }
+            }
+
             var result = await _appointmentService.UpdateStatusAsync(
                 model.AppointmentId,
                 model.NewStatus,
@@ -591,6 +613,26 @@ public class AppointmentsController : Controller
 
         try
         {
+            var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
+            if (!isUnscoped)
+            {
+                var apptSpa = await _context.Appointments
+                    .AsNoTracking()
+                    .Where(a => a.AppointmentId == model.AppointmentId)
+                    .Select(a => new { a.SpaId })
+                    .FirstOrDefaultAsync();
+
+                if (apptSpa != null && (!ownSpaId.HasValue || apptSpa.SpaId != ownSpaId.Value))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        success = false,
+                        code = "FORBIDDEN",
+                        message = "Bạn không có quyền đổi lịch hẹn của Spa khác."
+                    });
+                }
+            }
+
             var result = await _appointmentService.RescheduleSafeAsync(model);
             return Json(new
             {
@@ -625,6 +667,25 @@ public class AppointmentsController : Controller
 
         try
         {
+            var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
+            if (!isUnscoped)
+            {
+                var apptSpa = await _context.Appointments
+                    .AsNoTracking()
+                    .Where(a => a.AppointmentId == model.AppointmentId)
+                    .Select(a => new { a.SpaId })
+                    .FirstOrDefaultAsync();
+
+                if (apptSpa != null && (!ownSpaId.HasValue || apptSpa.SpaId != ownSpaId.Value))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        success = false,
+                        message = "Bạn không có quyền hủy lịch hẹn của Spa khác."
+                    });
+                }
+            }
+
             var result = await _appointmentService.CancelAppointmentAsync(model.AppointmentId, model.CancellationReason);
             return Json(new
             {
@@ -646,6 +707,7 @@ public class AppointmentsController : Controller
     public async Task<IActionResult> ExportCsv(string? dateFilter = "all", string? status = "ALL")
     {
         var tenant = TenantContext.Resolve(User, _context, HttpContext);
+        var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
         var query = _context.Appointments
             .AsNoTracking()
             .Include(a => a.Customer)
@@ -654,13 +716,13 @@ public class AppointmentsController : Controller
                 .ThenInclude(aps => aps.Service)
             .AsQueryable();
 
-        if (tenant.IsUnassignedTenantUser)
+        if (tenant.IsUnassignedTenantUser || (!isUnscoped && !ownSpaId.HasValue))
         {
             query = query.Where(a => false);
         }
-        else if (!tenant.IsAdminOrUnscoped && tenant.SpaId.HasValue)
+        else if (!isUnscoped && ownSpaId.HasValue)
         {
-            query = query.Where(a => a.SpaId == tenant.SpaId.Value);
+            query = query.Where(a => a.SpaId == ownSpaId.Value);
         }
 
         var list = await query
@@ -704,9 +766,13 @@ public class AppointmentsController : Controller
 
         try
         {
+            var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
             var appt = await _context.Appointments.FindAsync(dto.AppointmentId);
             if (appt == null)
                 return NotFound(new { success = false, message = "Không tìm thấy lịch hẹn." });
+
+            if (!isUnscoped && (!ownSpaId.HasValue || appt.SpaId != ownSpaId.Value))
+                return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "Bạn không có quyền ẩn lịch hẹn của Spa khác." });
 
             appt.IsHiddenFromBoard = true;
             appt.HiddenAt = DateTime.Now;
@@ -741,12 +807,17 @@ public class AppointmentsController : Controller
 
         try
         {
+            var (isUnscoped, ownSpaId) = TenantContext.ResolveOwnSpaScope(User, _context);
             var aps = await _context.AppointmentServices
                 .Include(x => x.Service)
+                .Include(x => x.Appointment)
                 .FirstOrDefaultAsync(x => x.AppointmentId == dto.AppointmentId && x.ServiceId == dto.ServiceId);
 
             if (aps == null)
                 return NotFound(new { success = false, message = "Không tìm thấy dịch vụ trong lịch hẹn." });
+
+            if (!isUnscoped && (!ownSpaId.HasValue || aps.Appointment?.SpaId != ownSpaId.Value))
+                return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "Bạn không có quyền thao tác với lịch hẹn của Spa khác." });
 
             aps.IsHidden = true;
             await _context.SaveChangesAsync();

@@ -211,31 +211,28 @@
                         <i class="fa-solid fa-users w-5 text-center shrink-0"></i>
                         <span class="sidebar-text">Khách hàng</span>
                     </button>
-                    @if (isAdminOrOwner)
-                    {
-                        <button data-view="rfmSegmentationView" title="Phân khúc RFM" class="nav-item w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-all">
-                            <i class="fa-solid fa-layer-group w-5 text-center shrink-0 text-pink-400"></i>
-                            <span class="sidebar-text">Phân khúc RFM</span>
-                        </button>
-                        <button data-view="rfmNotificationsView" title="Nhật ký nhắc lịch" class="nav-item w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-all">
-                            <i class="fa-solid fa-bell-concierge w-5 text-center shrink-0 text-cyan-400"></i>
-                            <span class="sidebar-text">Nhật ký nhắc lịch</span>
-                        </button>
-                    }
+                    <button data-view="rfmSegmentationView" title="Phân khúc RFM" class="nav-item w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-all">
+                        <i class="fa-solid fa-layer-group w-5 text-center shrink-0 text-pink-400"></i>
+                        <span class="sidebar-text">Phân khúc RFM</span>
+                    </button>
+                    <button data-view="rfmNotificationsView" title="Nhật ký nhắc lịch" class="nav-item w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-all">
+                        <i class="fa-solid fa-bell-concierge w-5 text-center shrink-0 text-cyan-400"></i>
+                        <span class="sidebar-text">Nhật ký nhắc lịch</span>
+                    </button>
                     <button data-view="appointmentsView" title="Lịch hẹn" class="nav-item w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-all">
                         <i class="fa-regular fa-calendar-check w-5 text-center shrink-0"></i>
                         <span class="sidebar-text">Lịch hẹn</span>
                     </button>
+                    <button data-view="servicesView" title="Dịch vụ" class="nav-item w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-all">
+                        <i class="fa-solid fa-ticket w-5 text-center shrink-0"></i>
+                        <span class="sidebar-text">Dịch vụ</span>
+                    </button>
+                    <button data-view="customerCareView" title="Chăm sóc khách hàng" class="nav-item w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-all">
+                        <i class="fa-solid fa-headset w-5 text-center shrink-0"></i>
+                        <span class="sidebar-text">Chăm sóc KH</span>
+                    </button>
                     @if (isAdminOrOwner)
                     {
-                        <button data-view="servicesView" title="Dịch vụ" class="nav-item w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-all">
-                            <i class="fa-solid fa-ticket w-5 text-center shrink-0"></i>
-                            <span class="sidebar-text">Dịch vụ</span>
-                        </button>
-                        <button data-view="customerCareView" title="Chăm sóc khách hàng" class="nav-item w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-all">
-                            <i class="fa-solid fa-headset w-5 text-center shrink-0"></i>
-                            <span class="sidebar-text">Chăm sóc KH</span>
-                        </button>
                         <button data-view="reportsView" title="Báo cáo" class="nav-item w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-all">
                             <i class="fa-solid fa-chart-line w-5 text-center shrink-0"></i>
                             <span class="sidebar-text">Báo cáo</span>
@@ -332,13 +329,10 @@
 
                 <!-- Header Actions -->
                 <div class="flex items-center space-x-3">
-                    @if (isAdminOrOwner)
-                    {
-                        <button id="quickBookingBtn" class="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center space-x-2 shadow-lg shadow-purple-600/30 transition">
-                            <i class="fa-solid fa-plus text-xs"></i>
-                            <span class="hidden sm:inline">Đặt lịch mới</span>
-                        </button>
-                    }
+                    <button id="quickBookingBtn" class="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center space-x-2 shadow-lg shadow-purple-600/30 transition">
+                        <i class="fa-solid fa-plus text-xs"></i>
+                        <span class="hidden sm:inline">Đặt lịch mới</span>
+                    </button>
 
                     <!-- Trung Tâm Thông Báo (Notification Center) -->
                     <div class="relative" id="notificationBellContainer">
